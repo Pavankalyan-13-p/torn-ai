@@ -55,6 +55,7 @@ class AppState(val activity: FragmentActivity) {
     val settings = SecureSettings(activity)
     val executor = Executor(activity, store, settings)
     val windows = WindowsClient(store, settings)
+    val localLlm = LocalLlmEngine(activity)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     var tick by mutableStateOf(0)
@@ -64,9 +65,49 @@ class AppState(val activity: FragmentActivity) {
     var unlocked by mutableStateOf(false)
     var notice by mutableStateOf<String?>(null)
     var pendingConfirmation by mutableStateOf<Pair<Long, StepItem>?>(null) // taskId to step
+    var modelDownloadProgress by mutableStateOf<Int?>(null)
+    var modelStatus by mutableStateOf<String?>(null)
     private var taskJob: Job? = null
+    private var downloadJob: Job? = null
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
+
+    fun startModelDownload(spec: LocalModelSpec? = null) {
+        if (downloadJob?.isActive == true) return
+        val caps = localLlm.capabilities()
+        val (rec, reason) = LocalModelCatalog.recommend(caps)
+        val target = spec ?: rec
+        if (target == null) {
+            notice = reason
+            modelStatus = reason
+            return
+        }
+        downloadJob = scope.launch {
+            modelDownloadProgress = 0
+            modelStatus = "Starting download: ${target.displayName}…"
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    localLlm.downloadModel(target) { pct, msg ->
+                        scope.launch {
+                            modelDownloadProgress = pct
+                            modelStatus = msg
+                        }
+                    }
+                }
+            }
+            modelDownloadProgress = null
+            res.onSuccess {
+                modelStatus = "${target.displayName} ready for offline AI."
+                notice = "${target.displayName} downloaded and ready."
+                store.audit("llm.download", target.id)
+                refresh()
+            }.onFailure {
+                modelStatus = it.message ?: "Model download failed."
+                notice = modelStatus
+                refresh()
+            }
+        }
+    }
 
     fun refresh() { tick++ }
     fun say(text: String) {
@@ -145,7 +186,7 @@ class AppState(val activity: FragmentActivity) {
             scope.launch {
                 val reply = withContext(Dispatchers.IO) {
                     runCatching {
-                        ProviderClient.chat(settings, store.messages(), store.memories(), text, store.reminders())
+                        ProviderClient.chat(settings, store.messages(), store.memories(), text, store.reminders(), localLlm)
                     }.getOrElse { it.message ?: "Something went wrong." }
                 }
                 store.addMessage("assistant", reply)
@@ -266,6 +307,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val state = AppState(this)
+        if (state.settings.provider == "local" && !state.localLlm.isReady()) {
+            val caps = state.localLlm.capabilities()
+            if (caps.onUnmeteredWifi) {
+                state.startModelDownload()
+            }
+        }
         setContent { TornAiRoot(state) }
     }
 }

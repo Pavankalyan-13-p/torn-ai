@@ -81,6 +81,10 @@ object Planner {
         if (Regex("(?i)(?:what|show|list|my).*(reminders?)").containsMatchIn(s)) {
             return PlannedAction("LIST_REMINDERS", "List reminders", Risk.LOW, "")
         }
+        // Offline calculator
+        Calculator.tryExtractAndEval(s)?.let {
+            return PlannedAction("CALCULATE", "Calculate", Risk.LOW, s)
+        }
         // Reminder relative
         Regex("(?i)(?:remind me|rappelle-moi|gurthu cheyyi)(?:\\s+in\\s+(\\d+)\\s*(minutes?|mins?|hours?|hrs?))?(?:\\s+to\\s+|\\s+de\\s+|\\s+)(.+)").find(s)?.let { m ->
             val n = m.groupValues[1].toLongOrNull()
@@ -195,6 +199,8 @@ class Executor(private val context: Context, private val store: Store, private v
                 if (active.isEmpty()) "You have no active reminders."
                 else "Active reminders:\n" + active.take(10).joinToString("\n") { "- ${it.text}" }
             }
+            "CALCULATE" -> Calculator.tryExtractAndEval(action.payload)
+                ?: throw IllegalStateException("Could not evaluate math expression: ${action.payload}")
             "REMINDER" -> {
                 val (mins, what) = action.payload.split("|", limit = 2)
                 val at = System.currentTimeMillis() + mins.toLong() * 60_000
@@ -219,8 +225,11 @@ class Executor(private val context: Context, private val store: Store, private v
                     putExtra(AlarmClock.EXTRA_SKIP_UI, false)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                if (intent.resolveActivity(context.packageManager) == null) {
+                    throw IllegalStateException("No Clock app available on this device to handle timers.")
+                }
                 context.startActivity(intent)
-                "Timer of $secs seconds handed to the Clock app."
+                "Timer of $secs seconds handed to the Clock app (verified Clock activity)."
             }
             "ALARM" -> {
                 val (h, m) = action.payload.split(":").map { it.toInt() }
@@ -229,18 +238,29 @@ class Executor(private val context: Context, private val store: Store, private v
                     putExtra(AlarmClock.EXTRA_MESSAGE, "Torn AI alarm")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                if (intent.resolveActivity(context.packageManager) == null) {
+                    throw IllegalStateException("No Clock app available on this device to handle alarms.")
+                }
                 context.startActivity(intent)
-                "Alarm $h:${m.toString().padStart(2, '0')} handed to the Clock app."
+                "Alarm $h:${m.toString().padStart(2, '0')} handed to the Clock app (verified Clock activity)."
             }
             "OPEN" -> openTarget(action.payload)
             "YOUTUBE_SEARCH" -> {
                 val url = "https://www.youtube.com/results?search_query=" + Uri.encode(action.payload)
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(context.packageManager) == null) {
+                    throw IllegalStateException("No browser or YouTube app available to open search.")
+                }
+                context.startActivity(intent)
                 "Opened YouTube search for '${action.payload}'."
             }
             "WEB_SEARCH" -> {
                 val url = "https://www.google.com/search?q=" + Uri.encode(action.payload)
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent.resolveActivity(context.packageManager) == null) {
+                    throw IllegalStateException("No browser app available to open web search.")
+                }
+                context.startActivity(intent)
                 "Opened web search for '${action.payload}'."
             }
             "SMS_DRAFT" -> {
@@ -344,7 +364,130 @@ class Executor(private val context: Context, private val store: Store, private v
         }
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
-        return "Media command '$cmd' dispatched to system (requires an active media player)."
+        runCatching { Thread.sleep(250) }
+        val active = am.isMusicActive
+        return when (cmd) {
+            "play" -> if (active) "Media play key dispatched; audio playback is verified active."
+            else "Media play key dispatched, but no active audio stream was detected (open or select a track in the player)."
+            "pause" -> if (!active) "Media pause key dispatched; audio playback is paused/inactive."
+            else "Media pause key dispatched, but audio stream still appears active."
+            else -> "Media command '$cmd' dispatched (audio active=$active)."
+        }
+    }
+}
+
+/**
+ * Reliable offline recursive-descent mathematical expression evaluator.
+ */
+object Calculator {
+    fun tryExtractAndEval(raw: String): String? {
+        var s = raw.trim()
+            .replace("×", "*").replace("÷", "/").replace("−", "-")
+            .replace(",", "")
+        // "25% of 200"
+        Regex("(?i)^(?:what is |calculate |compute |eval(?:uate)? )?(\\d+(?:\\.\\d+)?)\\s*%\\s*of\\s*(\\d+(?:\\.\\d+)?)\\??$").find(s)?.let { m ->
+            val pct = m.groupValues[1].toDoubleOrNull() ?: return null
+            val base = m.groupValues[2].toDoubleOrNull() ?: return null
+            return formatResult((pct / 100.0) * base)
+        }
+        s = s.replace(Regex("(?i)\\b(?:what is|what's|calculate|compute|solve|evaluate|find)\\b"), "")
+            .replace(Regex("(?i)\\btimes\\b|\\bmultiplied by\\b"), "*")
+            .replace(Regex("(?i)\\bdivided by\\b|\\bover\\b"), "/")
+            .replace(Regex("(?i)\\bplus\\b"), "+")
+            .replace(Regex("(?i)\\bminus\\b"), "-")
+            .replace(Regex("(?<=\\d)\\s*[xX]\\s*(?=\\d)"), "*")
+            .trim().trimEnd('?', '=', '.', ' ')
+        if (s.isBlank() || !s.any { it.isDigit() } || !s.any { it in "+-*/%^" }) return null
+        if (!s.all { it.isDigit() || it in "+-*/%^(). " }) return null
+        val value = evalExpr(s) ?: return null
+        return "$s = ${formatResult(value)}"
+    }
+
+    fun evaluate(expr: String): Double? = evalExpr(
+        expr.replace("×", "*").replace("÷", "/").replace("−", "-").replace(",", "").trim()
+    )
+
+    private fun formatResult(v: Double): String {
+        if (v.isNaN() || v.isInfinite()) return "undefined"
+        val rounded = kotlin.math.round(v)
+        if (kotlin.math.abs(v - rounded) < 1e-9 && kotlin.math.abs(rounded) <= 9e15) {
+            return rounded.toLong().toString()
+        }
+        return "%.8f".format(java.util.Locale.US, v).trimEnd('0').trimEnd('.')
+    }
+
+    private fun evalExpr(input: String): Double? {
+        var pos = 0
+        fun skipWs() { while (pos < input.length && input[pos] == ' ') pos++ }
+        return object {
+            fun parseMulDiv(): Double? {
+                var left = parsePow() ?: return null
+                while (true) {
+                    skipWs()
+                    if (pos >= input.length) break
+                    val op = input[pos]
+                    if (op != '*' && op != '/' && op != '%') break
+                    pos++
+                    val right = parsePow() ?: return null
+                    left = when (op) {
+                        '*' -> left * right
+                        '/' -> if (right == 0.0) return null else left / right
+                        else -> if (right == 0.0) return null else left % right
+                    }
+                }
+                return left
+            }
+            fun parsePow(): Double? {
+                val base = parseUnary() ?: return null
+                skipWs()
+                if (pos < input.length && input[pos] == '^') {
+                    pos++
+                    val exp = parsePow() ?: return null
+                    return Math.pow(base, exp)
+                }
+                return base
+            }
+            fun parseUnary(): Double? {
+                skipWs()
+                if (pos < input.length && input[pos] == '-') { pos++; return parseUnary()?.let { -it } }
+                if (pos < input.length && input[pos] == '+') { pos++; return parseUnary() }
+                return parsePrimary()
+            }
+            fun parsePrimary(): Double? {
+                skipWs()
+                if (pos >= input.length) return null
+                if (input[pos] == '(') {
+                    pos++
+                    val v = parseAddSub() ?: return null
+                    skipWs()
+                    if (pos >= input.length || input[pos] != ')') return null
+                    pos++
+                    return v
+                }
+                val start = pos
+                while (pos < input.length && (input[pos].isDigit() || input[pos] == '.')) pos++
+                if (start == pos) return null
+                return input.substring(start, pos).toDoubleOrNull()
+            }
+            fun parseAddSub(): Double? {
+                var left = parseMulDiv() ?: return null
+                while (true) {
+                    skipWs()
+                    if (pos >= input.length) break
+                    val op = input[pos]
+                    if (op != '+' && op != '-') break
+                    pos++
+                    val right = parseMulDiv() ?: return null
+                    left = if (op == '+') left + right else left - right
+                }
+                return left
+            }
+            fun run(): Double? {
+                val res = parseAddSub() ?: return null
+                skipWs()
+                return if (pos == input.length) res else null
+            }
+        }.run()
     }
 }
 
@@ -410,21 +553,31 @@ object ProviderClient {
         val t = userText.lowercase().trim()
         val lang = Language.detect(userText)
 
+        if (Regex("(?i).*(who are you|what are you|introduce yourself|about yourself|who created you|who made you|who built you|your creator|your owner|your developer).*").matches(t)) {
+            return when (lang) {
+                "fr" -> "Je suis Torn AI, un assistant personnel local créé et développé par PavanKalyan (Pavan Kalyan Sankranthi)."
+                "te", "te-roman" -> "Nenu Torn AI, PavanKalyan (Pavan Kalyan Sankranthi) dwara srushtinchabadina personal AI assistant ni."
+                "hi", "hi-roman" -> "Main Torn AI hoon, ek personal AI assistant jise PavanKalyan (Pavan Kalyan Sankranthi) ne banaya hai."
+                else -> "I am Torn AI, a privacy-first personal AI assistant created and built by PavanKalyan (Pavan Kalyan Sankranthi). " +
+                    "I can manage your Personal Memory, calculate math offline, set reminders/timers/alarms, open apps, search YouTube/web, and prepare drafts."
+            }
+        }
         if (Regex("(?i)^(hi|hello|hey|namaste|bonjour|vanakkam|hola)\\b.*").matches(t)) {
             return when (lang) {
-                "fr" -> "Bonjour ! Je suis Torn AI en mode hors ligne local. Je peux gérer vos souvenirs, rappels, minuteurs, alarmes et applications, ou vous pouvez configurer un serveur local (Ollama) ou une clé cloud dans Settings."
-                "te", "te-roman" -> "Namaskaram! Nenu Torn AI (offline local mode). Mee memories, reminders, timers, apps mariyu drafts ni manage cheyyagalanu. Full AI chat kosam Settings lo local Ollama server leda cloud key ivvandi."
-                "hi", "hi-roman" -> "Namaste! Main Torn AI hoon (offline local mode). Main aapki memories, reminders, timers aur apps manage kar sakta hoon. Full AI chat ke liye Settings mein local Ollama ya cloud key configure karein."
-                else -> "Hello! Torn AI is running in on-device offline mode (no API key required). I can search your saved memories, set reminders/timers/alarms, open apps, search the web, and prepare drafts. For full open-ended AI reasoning, add a local Ollama/llama.cpp endpoint or a cloud API key in Settings."
+                "fr" -> "Bonjour ! Je suis Torn AI (créé par PavanKalyan). Comment puis-je vous aider ?"
+                "te", "te-roman" -> "Namaskaram! Nenu Torn AI (PavanKalyan dwara srushtinchabadindi). Meeku ela sahayam cheyyagalanu?"
+                "hi", "hi-roman" -> "Namaste! Main Torn AI hoon (PavanKalyan dwara nirmit). Main aapki kya madad kar sakta hoon?"
+                else -> "Hello! I am Torn AI, created by PavanKalyan. How can I help you today?"
             }
         }
         if (t.contains("help") || t.contains("what can you do") || t.contains("capabilities")) {
-            return "Offline capabilities available without any API key:\n" +
-                "- Save & search Personal Memory (\"remember that ...\", \"what did I ask you to remember?\")\n" +
-                "- Open apps & websites, YouTube search, media keys (\"Open YouTube and play a song\")\n" +
+            return "Torn AI capabilities:\n" +
+                "- Personal Memory save & natural-language retrieval\n" +
+                "- Offline calculator (e.g. \"125 × 24\", \"25% of 200\")\n" +
+                "- App launching, YouTube search, media keys (\"Open YouTube and play a song\")\n" +
                 "- Reminders, timers, alarms, calendar events, contacts search\n" +
                 "- SMS/Email drafts (prepared only, never auto-sent)\n" +
-                "For open-ended AI chat, configure a local LLM URL (e.g. Ollama) or OpenAI/Gemini in Settings."
+                "- On-device MediaPipe LLM (download in Settings → On-Device LLM) or optional cloud providers."
         }
         if (memories.isNotEmpty() && Regex("(?i)(what|who|where|when|which|my|favorite|prefer|like|name|note)").containsMatchIn(t)) {
             val memAnswer = MemorySearch.answer(memories, userText)
@@ -435,14 +588,18 @@ object ProviderClient {
             return if (active.isEmpty()) "You have no active reminders."
             else "Active reminders:\n" + active.take(5).joinToString("\n") { "- ${it.text}" }
         }
-        return "Running in on-device offline mode (no local LLM server or cloud API key configured). " +
-            "I can still search your saved memories, set reminders/timers/alarms, open apps, search the web, and prepare drafts. " +
-            "To answer open-ended questions with an LLM, configure a local server (e.g. Ollama on http://127.0.0.1:11434/v1/chat/completions) or an OpenAI/Gemini API key in Settings."
+        return "To answer open-ended questions offline with the on-device LLM, download the recommended model in Settings → On-Device LLM & Benchmarks (no API key needed), or connect a cloud provider."
     }
 
-    fun testConnection(settings: SecureSettings): String {
+    fun testConnection(settings: SecureSettings, localLlm: LocalLlmEngine? = null): String {
         if (settings.provider == "local" && settings.providerEndpoint.isBlank()) {
-            return "On-device offline mode is active (no API key required). Add a local LLM endpoint (e.g. Ollama) + model to test a local model server."
+            val installed = localLlm?.installedModel()
+            return if (installed != null) {
+                val out = localLlm.generate("Reply with OK only.", emptyList(), "Say OK.")
+                "On-device LLM verified (${installed.displayName}, ${localLlm.metrics.lastLatencyMs} ms): ${out.take(60)}"
+            } else {
+                "On-device offline mode active (no API key required). Download a local LLM model in Settings → On-Device LLM for full offline AI chat."
+            }
         }
         if (settings.provider == "local" && settings.providerModel.isBlank()) {
             throw IllegalStateException("Enter a local model name (e.g. llama3.2) to test your local LLM endpoint.")
@@ -457,14 +614,35 @@ object ProviderClient {
         return "Connection verified (${settings.provider} / ${settings.providerModel}): ${reply.take(80)}"
     }
 
+    fun buildSystemPrompt(settings: SecureSettings, memories: List<MemoryItem>, userText: String): String {
+        val lang = Language.detect(userText)
+        return buildString {
+            append("You are Torn AI, a privacy-first personal AI assistant created and built by PavanKalyan (Pavan Kalyan Sankranthi). ")
+            append("The current user is ${settings.ownerName}. ")
+            if (settings.addressAs.isNotBlank()) append("Address them as \"${settings.addressAs}\". ")
+            append("Reply in the language they used (detected: $lang). Support English, Telugu, Hindi, French, mixed language and Romanized Telugu. ")
+            append("Be genuinely helpful, concise and honest. Never claim an action was completed unless a tool result says so. ")
+            append("Capabilities: Personal Memory, offline calculator, reminders/timers/alarms, app launch, YouTube/web search, SMS/email drafts (user confirms HIGH-risk actions), and encrypted Windows companion. ")
+            if (memories.isNotEmpty()) {
+                append("\nOwner-approved memory:\n")
+                memories.take(20).forEach { append("- [${it.category}] ${it.text}\n") }
+            }
+        }
+    }
+
     fun chat(
         settings: SecureSettings,
         history: List<ChatMsg>,
         memories: List<MemoryItem>,
         userText: String,
-        reminders: List<ReminderItem> = emptyList()
+        reminders: List<ReminderItem> = emptyList(),
+        localLlm: LocalLlmEngine? = null
     ): String {
+        val system = buildSystemPrompt(settings, memories, userText)
         if (settings.provider == "local" && settings.providerEndpoint.isBlank()) {
+            if (localLlm != null && localLlm.isReady()) {
+                return localLlm.generate(system, history, userText)
+            }
             return localOfflineReply(memories, reminders, userText)
         }
         if (settings.provider == "local" && settings.providerModel.isBlank()) {
@@ -473,22 +651,8 @@ object ProviderClient {
         if (settings.provider != "local" && !isConfigured(settings)) {
             throw IllegalStateException(
                 "Cloud provider '${settings.provider}' needs a model and API key in Settings " +
-                "(or switch provider to 'local' for zero-key on-device/local-server mode)."
+                "(or switch provider to 'local' for zero-key on-device AI)."
             )
-        }
-        val lang = Language.detect(userText)
-        val system = buildString {
-            append("You are Torn AI, the personal AI assistant of ${settings.ownerName}. ")
-            if (settings.addressAs.isNotBlank()) append("Address them as \"${settings.addressAs}\". ")
-            append("Reply in the language they used (detected: $lang). Support English, Telugu, Hindi, French, mixed language and Romanized Telugu. ")
-            append("Be genuinely helpful, concise and honest. Never claim an action was completed unless a tool result says so. ")
-            append("If they ask for phone actions you cannot perform directly, say what Torn AI can prepare and that they must confirm HIGH-risk actions. ")
-            if (memories.isNotEmpty()) {
-                append("\nOwner-approved memory:\n")
-                memories.take(30).forEach { append("- [${it.category}] ${it.text}\n") }
-            } else {
-                append("\nMemory is empty. Do not assume any routine, schedule or preference; ask when needed.")
-            }
         }
         return when (settings.provider) {
             "gemini" -> gemini(settings, system, history, userText)

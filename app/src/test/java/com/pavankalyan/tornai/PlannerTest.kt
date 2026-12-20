@@ -110,6 +110,37 @@ class PlannerTest {
         assertTrue(memReply.contains("cyan"))
 
         val openEnded = ProviderClient.localOfflineReply(mems, emptyList(), "Explain general relativity")
-        assertTrue(openEnded.contains("offline mode"))
+        assertTrue(openEnded.contains("On-Device LLM"))
+    }
+
+    @Test fun calculatorEvaluatesMathAccuratelyOffline() {
+        assertEquals("125*24 = 3000", Calculator.tryExtractAndEval("125 × 24"))
+        assertEquals("50", Calculator.tryExtractAndEval("25% of 200"))
+        assertEquals("(45 + 15) / 3 = 20", Calculator.tryExtractAndEval("what is (45 + 15) / 3?"))
+        assertEquals(null, Calculator.tryExtractAndEval("10 / 0"))
+        assertEquals(null, Calculator.tryExtractAndEval("Who are you?"))
+        assertEquals("CALCULATE", Planner.parse("125 × 24")[0].action)
+    }
+
+    @Test fun identityAndCreatorAwarenessMultilingual() {
+        val en = ProviderClient.localOfflineReply(emptyList(), emptyList(), "Who are you?")
+        assertTrue(en.contains("Torn AI") && en.contains("PavanKalyan"))
+
+        val te = ProviderClient.localOfflineReply(emptyList(), emptyList(), "Meeru evaru? Who created you?")
+        assertTrue(te.contains("Torn AI") && te.contains("PavanKalyan"))
+    }
+
+    @Test fun modelCatalogRecommendsBasedOnDeviceSpecs() {
+        val highEnd = DeviceCapabilities(true, listOf("arm64-v8a"), 8.0, 4096, 5000, 80, false, true)
+        assertEquals("qwen2.5-1.5b", LocalModelCatalog.recommend(highEnd).first?.id)
+
+        val midRange = DeviceCapabilities(true, listOf("arm64-v8a"), 4.0, 2048, 1200, 60, false, true)
+        assertEquals("qwen2.5-0.5b", LocalModelCatalog.recommend(midRange).first?.id)
+
+        val entry = DeviceCapabilities(true, listOf("arm64-v8a"), 3.0, 1024, 500, 50, false, true)
+        assertEquals("smollm-135m", LocalModelCatalog.recommend(entry).first?.id)
+
+        val x86 = DeviceCapabilities(false, listOf("x86_64"), 8.0, 4096, 5000, 80, false, true)
+        assertEquals(null, LocalModelCatalog.recommend(x86).first)
     }
 }

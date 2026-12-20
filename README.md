@@ -52,9 +52,11 @@ For full wire-protocol details, see [PROTOCOL.md](PROTOCOL.md).
 ### Android App (`app/`)
 - **8 Jetpack Compose Screens (Material 3):** Assistant (animated AI core, chat, voice input/output), Agent Tasks, Phone Control, Personal Memory, Daily Dashboard, Connected Devices, Security Center, and Settings (including **About Torn AI**).
 - **Starts Empty:** No pre-seeded personal routines, schedules, memories, or credentials.
-- **Local AI & Optional Cloud Providers:**
-  - **Local Mode (Default, No API Key Required):** Works offline on-device for natural-language Personal Memory retrieval, reminder queries, and local phone actions — OR connects to a local OpenAI-compatible LLM server (such as Ollama or `llama.cpp` on `http://127.0.0.1:11434/v1/chat/completions`) with zero paid API keys.
-  - **Cloud Providers (Optional):** Supports OpenAI, Gemini, and OpenAI-compatible HTTPS endpoints via **Settings**, with a built-in **Test connection** button. API keys are stored only in Android Keystore-backed `EncryptedSharedPreferences` and are never hardcoded or logged.
+- **On-Device LLM & Local AI (Zero-Key):**
+  - **MediaPipe Tasks GenAI Runtime (`0.10.22`):** Automatically checks device compatibility (`arm64-v8a`, RAM, free storage) and downloads an open-weights `.task` model (`SmolLM 135M`, `Qwen 2.5 0.5B`, or `Qwen 2.5 1.5B` Q8) for genuine offline conversations without API keys.
+  - **Offline Calculator & Memory Q&A:** Evaluates math expressions (`125 × 24`, `25% of 200`, `(45 + 15) / 3`) and retrieves saved Personal Memories offline.
+  - **Local LLM Server Support:** Optionally point to an Ollama or `llama.cpp` endpoint (`http://127.0.0.1:11434/v1/chat/completions`) with zero paid API keys.
+  - **Cloud Providers (Optional):** Supports OpenAI, Gemini, and OpenAI-compatible HTTPS endpoints via **Settings**, with a built-in **Test connection** button. API keys are stored only in Android Keystore-backed `EncryptedSharedPreferences`.
 - **Multi-Action Planner & Risk Tiers:** Splits compound commands (e.g., `"Open YouTube and play a song"`) into steps classified as `LOW`, `MEDIUM`, or `HIGH` risk. `HIGH`-risk actions (message/email drafts, screen taps, PC app launches, PC file transfers) require explicit user confirmation. Includes pause/resume/cancel, Emergency Stop, Guest/Privacy/High-Security modes, and an on-device audit log.
 - **Official Android Capabilities (Permission-Gated):**
   - Installed app search & launch

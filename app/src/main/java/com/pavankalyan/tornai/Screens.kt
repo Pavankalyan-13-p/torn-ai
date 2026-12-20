@@ -631,7 +631,7 @@ fun SettingsScreen(state: AppState) {
                     if (key.isNotBlank()) { state.settings.setProviderKey(key.trim()); key = "" }
                     testing = true
                     state.scope.launch {
-                        val res = withContext(Dispatchers.IO) { runCatching { ProviderClient.testConnection(state.settings) } }
+                        val res = withContext(Dispatchers.IO) { runCatching { ProviderClient.testConnection(state.settings, state.localLlm) } }
                         testing = false
                         state.notice = res.getOrElse { it.message ?: "Connection test failed." }
                         state.refresh()
@@ -641,6 +641,48 @@ fun SettingsScreen(state: AppState) {
                     state.settings.clearProviderKey(); state.refresh()
                     state.notice = "API key removed."
                 }) { Text("Remove key") }
+            }
+        }
+        SectionCard("On-Device LLM & Benchmarks") {
+            val caps = remember(state.tick) { state.localLlm.capabilities() }
+            val (rec, recReason) = remember(state.tick) { LocalModelCatalog.recommend(caps) }
+            val installed = remember(state.tick) { state.localLlm.installedModel() }
+            val metrics = state.localLlm.metrics
+            Text(
+                "Device: ${if (caps.isArm64) "arm64-v8a" else caps.abis.joinToString()} • " +
+                    "RAM: ${"%.1f".format(caps.totalRamGb)} GB (${caps.availRamMb} MB free) • " +
+                    "Storage: ${caps.freeStorageMb} MB free • Battery: ${caps.batteryPct}%${if (caps.isCharging) " (charging)" else ""}",
+                fontSize = 12.sp
+            )
+            Text(recReason, fontSize = 12.sp)
+            Text(
+                "Installed model: ${installed?.displayName ?: "none (offline assistant + calculator + memory Q&A active)"}",
+                fontSize = 12.sp, color = if (installed != null) Cyan else MaterialTheme.colorScheme.onSurface
+            )
+            state.modelDownloadProgress?.let { pct ->
+                LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+            }
+            state.modelStatus?.let { Text(it, fontSize = 11.sp) }
+            Row {
+                if (installed == null && rec != null) {
+                    Button(enabled = state.modelDownloadProgress == null, onClick = { state.startModelDownload(rec) }) {
+                        Text(if (state.modelDownloadProgress != null) "Downloading…" else "Download ${rec.displayName} (${rec.approxSizeMb} MB)")
+                    }
+                } else if (installed != null) {
+                    TextButton(onClick = {
+                        state.localLlm.deleteInstalledModels()
+                        state.modelStatus = "Local model deleted."
+                        state.refresh()
+                    }) { Text("Delete local model", color = Color(0xFFF87171)) }
+                }
+            }
+            if (metrics.totalInferences > 0 || metrics.loaded) {
+                Text(
+                    "Measured telemetry — Load: ${metrics.modelLoadMs} ms • Last latency: ${metrics.lastLatencyMs} ms • " +
+                        "Runs: ${metrics.totalInferences} (errors: ${metrics.failedInferences}) • " +
+                        "App RAM: ${metrics.appRamMb} MB • Battery: ${metrics.batteryPct}%",
+                    fontSize = 11.sp
+                )
             }
         }
         SectionCard("Voice & language") {
@@ -680,7 +722,7 @@ fun SettingsScreen(state: AppState) {
             }
         }
         SectionCard("About Torn AI") {
-            Text("Torn AI v1.0.0 (com.pavankalyan.tornai)", fontSize = 13.sp, color = Cyan)
+            Text("Torn AI v1.0.0-beta.4 (com.pavankalyan.tornai)", fontSize = 13.sp, color = Cyan)
             Text(
                 "Created and Built by PavanKalyan (Pavan Kalyan Sankranthi)\n" +
                     "Founder & Lead Maintainer: PavanKalyan\n" +
