@@ -1,5 +1,8 @@
 # Torn AI
 
+> **Status: Active Beta Development (`v1.0.0-beta.4`)**  
+> Torn AI is currently under active beta development. Core features, on-device LLM inference, and Windows companion `wss://` pairing are evolving; please review [Feature Status & Known Limitations](#feature-status--known-limitations) before using in production.
+
 **Created and Built by PavanKalyan** (Pavan Kalyan Sankranthi)
 
 Torn AI is a local-first, privacy-focused native **Android AI Assistant** (`com.pavankalyan.tornai`, Kotlin + Jetpack Compose) paired with a zero-dependency **Python Windows Companion** (`windows-companion/torn_windows.py`).
