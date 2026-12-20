@@ -265,8 +265,8 @@ class SecureSettings(context: Context) {
     var securityMode: String // owner | guest | privacy | high
         get() = plain.getString("securityMode", "owner") ?: "owner"
         set(v) = plain.edit().putString("securityMode", v).apply()
-    var provider: String // openai | gemini | compatible | local
-        get() = plain.getString("provider", "openai") ?: "openai"
+    var provider: String // local | openai | gemini | compatible
+        get() = plain.getString("provider", "local") ?: "local"
         set(v) = plain.edit().putString("provider", v).apply()
     var providerEndpoint: String
         get() = plain.getString("providerEndpoint", "") ?: ""

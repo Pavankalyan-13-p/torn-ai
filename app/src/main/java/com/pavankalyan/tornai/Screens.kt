@@ -578,28 +578,41 @@ fun SettingsScreen(state: AppState) {
                 state.refresh()
             }) { Text("Save") }
         }
-        SectionCard("AI provider (genuine intelligence)") {
+        SectionCard("AI provider (local & optional cloud)") {
+            val statusLabel = when {
+                state.settings.provider == "local" && state.settings.providerEndpoint.isBlank() ->
+                    "local offline mode (no API key needed; memory Q&A & local actions active)"
+                ProviderClient.hasRemoteLlm(state.settings) ->
+                    "configured (${state.settings.provider} / ${state.settings.providerModel})"
+                else -> "incomplete (${state.settings.provider} needs model" +
+                    if (state.settings.provider != "local") " & API key)" else " & endpoint)"
+            }
             Text(
-                "Status: ${if (ProviderClient.isConfigured(state.settings)) "configured" else "not configured — open-ended chat will say so; local actions still work"}. " +
-                    "Your key is stored only in Android Keystore-backed encrypted storage, sent only to your endpoint over HTTPS, never hardcoded or logged.",
+                "Status: $statusLabel. API keys stay only in Android Keystore-backed encrypted storage, are sent only to your endpoint, and are never hardcoded or logged.",
                 fontSize = 12.sp
             )
+            Text(
+                "• local: Leave endpoint blank for zero-key offline memory Q&A, OR set an Ollama/llama.cpp URL (e.g. http://127.0.0.1:11434/v1/chat/completions) + model (e.g. llama3.2).\n" +
+                    "• openai / gemini / compatible: Enter model (e.g. gpt-4o-mini or gemini-2.0-flash) and your own API key.",
+                fontSize = 11.sp
+            )
             Row {
-                listOf("openai", "gemini", "compatible", "local").forEach { p ->
+                listOf("local", "openai", "gemini", "compatible").forEach { p ->
                     FilterChip(selected = provider == p, onClick = { provider = p }, label = { Text(p) }, modifier = Modifier.padding(end = 4.dp))
                 }
             }
-            OutlinedTextField(model, { model = it }, label = { Text("Model (e.g. gpt-4o-mini, gemini-2.0-flash)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(model, { model = it }, label = { Text("Model (e.g. llama3.2, gpt-4o-mini, gemini-2.0-flash)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 endpoint, { endpoint = it },
-                label = { Text("Endpoint (blank = provider default; HTTPS required)") },
+                label = { Text("Endpoint (blank = default; HTTPS or local loopback)") },
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 key, { key = it },
-                label = { Text(if (state.settings.hasProviderKey()) "API key (saved — enter to replace)" else "API key") },
+                label = { Text(if (state.settings.hasProviderKey()) "API key (saved — enter to replace)" else "API key (not required for local)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth()
             )
+            var testing by remember { mutableStateOf(false) }
             Row {
                 Button(onClick = {
                     state.settings.provider = provider
@@ -607,9 +620,23 @@ fun SettingsScreen(state: AppState) {
                     state.settings.providerEndpoint = endpoint.trim()
                     if (key.isNotBlank()) { state.settings.setProviderKey(key.trim()); key = "" }
                     state.store.audit("provider.config", provider)
-                    state.notice = "Provider saved securely. Ask Torn AI something open-ended to test it."
+                    state.notice = "Provider saved securely."
                     state.refresh()
                 }) { Text("Save provider") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(enabled = !testing, onClick = {
+                    state.settings.provider = provider
+                    state.settings.providerModel = model.trim()
+                    state.settings.providerEndpoint = endpoint.trim()
+                    if (key.isNotBlank()) { state.settings.setProviderKey(key.trim()); key = "" }
+                    testing = true
+                    state.scope.launch {
+                        val res = withContext(Dispatchers.IO) { runCatching { ProviderClient.testConnection(state.settings) } }
+                        testing = false
+                        state.notice = res.getOrElse { it.message ?: "Connection test failed." }
+                        state.refresh()
+                    }
+                }) { Text(if (testing) "Testing…" else "Test connection") }
                 if (state.settings.hasProviderKey()) TextButton(onClick = {
                     state.settings.clearProviderKey(); state.refresh()
                     state.notice = "API key removed."

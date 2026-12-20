@@ -53,7 +53,12 @@ object Language {
  */
 object Planner {
     fun parse(raw: String): List<PlannedAction> {
-        val text = raw.trim().removePrefix("Torn,").removePrefix("torn,").removePrefix("Hey Torn").trim()
+        val text = raw.trim()
+            .removePrefix("Torn AI,").removePrefix("torn ai,")
+            .removePrefix("Hey Torn AI").removePrefix("hey torn ai")
+            .removePrefix("Torn,").removePrefix("torn,")
+            .removePrefix("Hey Torn").removePrefix("hey torn")
+            .trim()
         val parts = text.split(Regex("(?i)\\s+(?:and then|then|and also|;|\\band\\b)\\s+"))
             .map { it.trim() }.filter { it.isNotBlank() }
         val actions = parts.mapNotNull { parseOne(it) }
@@ -62,9 +67,19 @@ object Planner {
 
     private fun parseOne(s: String): PlannedAction? {
         val t = s.lowercase()
-        // Memory
+        // Memory retrieval (natural-language questions about saved memories)
+        if (Regex("(?i)(what|which|show|list|tell|do you|did i|recall).*(remember|memor(?:y|ies)|saved|gurthu|yaad)").containsMatchIn(s) ||
+            Regex("(?i)^(?:remember|memories|my memories)\\??$").matches(t)
+        ) {
+            return PlannedAction("MEMORY_QUERY", "Search saved memories", Risk.LOW, s)
+        }
+        // Memory save
         Regex("(?i)(?:remember that|remember|gurthu pettuko|yaad rakho|souviens-toi que|souviens-toi de)\\s+(.+)").find(s)?.let {
             return PlannedAction("SAVE_MEMORY", "Save to memory", Risk.MEDIUM, it.groupValues[1].trim())
+        }
+        // List reminders
+        if (Regex("(?i)(?:what|show|list|my).*(reminders?)").containsMatchIn(s)) {
+            return PlannedAction("LIST_REMINDERS", "List reminders", Risk.LOW, "")
         }
         // Reminder relative
         Regex("(?i)(?:remind me|rappelle-moi|gurthu cheyyi)(?:\\s+in\\s+(\\d+)\\s*(minutes?|mins?|hours?|hrs?))?(?:\\s+to\\s+|\\s+de\\s+|\\s+)(.+)").find(s)?.let { m ->
@@ -119,11 +134,24 @@ object Planner {
         Regex("(?i)(?:find|search)\\s+(?:contact\\s+)?(.+?)\\s+in contacts").find(s)?.let {
             return PlannedAction("CONTACT_SEARCH", "Search contacts", Risk.LOW, it.groupValues[1].trim())
         }
+        // YouTube search / play on YouTube
+        Regex("(?i)(?:play|search|find)\\s+(.+?)\\s+on\\s+youtube").find(s)?.let { m ->
+            val q = m.groupValues[1].trim()
+            if (q.isNotBlank()) return PlannedAction("YOUTUBE_SEARCH", "Search YouTube: $q", Risk.LOW, q)
+        }
+        Regex("(?i)search\\s+youtube\\s+(?:for\\s+)?(.+)").find(s)?.let { m ->
+            val q = m.groupValues[1].trim()
+            if (q.isNotBlank()) return PlannedAction("YOUTUBE_SEARCH", "Search YouTube: $q", Risk.LOW, q)
+        }
         // Media
         if (t.contains("pause") && (t.contains("music") || t.contains("media") || t.contains("song"))) return PlannedAction("MEDIA", "Pause media", Risk.LOW, "pause")
         if (t.contains("next song") || t.contains("next track")) return PlannedAction("MEDIA", "Next track", Risk.LOW, "next")
         if (t.contains("previous song") || t.contains("previous track")) return PlannedAction("MEDIA", "Previous track", Risk.LOW, "prev")
-        if (t == "play" || t.contains("resume music") || t.contains("play music")) return PlannedAction("MEDIA", "Play media", Risk.LOW, "play")
+        if (t == "play" || t.contains("resume music") || t.contains("resume playback") ||
+            Regex("(?i)^play\\s+(?:a\\s+)?(?:song|music|track|media)$").matches(t)
+        ) {
+            return PlannedAction("MEDIA", "Play media", Risk.LOW, "play")
+        }
         // Web search
         Regex("(?i)(?:search for|search|google|cherche|find)\\s+(.+)").find(s)?.let { m ->
             val q = m.groupValues[1].trim()
@@ -160,6 +188,12 @@ class Executor(private val context: Context, private val store: Store, private v
                     throw IllegalStateException("Refused: Torn AI never stores passwords, OTPs or credentials in memory.")
                 store.addMemory("Personal", action.payload)
                 "Saved to memory: ${action.payload}"
+            }
+            "MEMORY_QUERY" -> MemorySearch.answer(store.memories(), action.payload)
+            "LIST_REMINDERS" -> {
+                val active = store.reminders().filter { !it.done }
+                if (active.isEmpty()) "You have no active reminders."
+                else "Active reminders:\n" + active.take(10).joinToString("\n") { "- ${it.text}" }
             }
             "REMINDER" -> {
                 val (mins, what) = action.payload.split("|", limit = 2)
@@ -199,6 +233,11 @@ class Executor(private val context: Context, private val store: Store, private v
                 "Alarm $h:${m.toString().padStart(2, '0')} handed to the Clock app."
             }
             "OPEN" -> openTarget(action.payload)
+            "YOUTUBE_SEARCH" -> {
+                val url = "https://www.youtube.com/results?search_query=" + Uri.encode(action.payload)
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "Opened YouTube search for '${action.payload}'."
+            }
             "WEB_SEARCH" -> {
                 val url = "https://www.google.com/search?q=" + Uri.encode(action.payload)
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -305,28 +344,136 @@ class Executor(private val context: Context, private val store: Store, private v
         }
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
-        return "Media command sent: $cmd."
+        return "Media command '$cmd' dispatched to system (requires an active media player)."
     }
 }
 
 /**
- * Genuine AI provider client. Key comes from Keystore-backed encrypted storage,
- * is sent only to the configured HTTPS endpoint, and is never logged or hardcoded.
- * Unconfigured => honest error; local actions still work.
+ * Pure on-device memory retrieval for natural-language questions without an API key.
+ */
+object MemorySearch {
+    private val stopWords = setOf(
+        "what", "did", "i", "you", "to", "remember", "about", "my", "the", "a", "an",
+        "is", "are", "was", "were", "do", "does", "have", "any", "memories", "memory",
+        "saved", "show", "list", "tell", "me", "ask", "for", "of", "in", "on", "please",
+        "recall", "which", "who", "when", "where", "gurthu", "yaad", "nenu"
+    )
+
+    fun answer(memories: List<MemoryItem>, query: String): String {
+        if (memories.isEmpty()) {
+            return "Your Personal Memory is currently empty. Say \"remember that ...\" or add an entry in the Memory tab."
+        }
+        val tokens = query.lowercase().split(Regex("[^a-z0-9\\u0C00-\\u0C7F\\u0900-\\u097F]+"))
+            .filter { it.length > 1 && it !in stopWords }
+        if (tokens.isEmpty()) {
+            return "Here are your saved memories (${memories.size}):\n" +
+                memories.take(10).joinToString("\n") { "- [${it.category}] ${it.text}" }
+        }
+        val scored = memories.map { m ->
+            val hay = "${m.category} ${m.text}".lowercase()
+            val score = tokens.count { hay.contains(it) }
+            m to score
+        }.filter { it.second > 0 }.sortedByDescending { it.second }
+
+        if (scored.isEmpty()) {
+            return "I couldn't find a saved memory matching '${tokens.joinToString(" ")}'. " +
+                "You currently have ${memories.size} saved memory item(s) in the Memory tab."
+        }
+        return "From your saved memory:\n" +
+            scored.take(5).joinToString("\n") { "- [${it.first.category}] ${it.first.text}" }
+    }
+}
+
+/**
+ * Genuine AI provider client.
+ * - `local`: Works offline on-device (memory Q&A, reminders, local actions) with no API key,
+ *   OR connects to a user-configured local OpenAI-compatible server (e.g., Ollama/llama.cpp)
+ *   without requiring a paid API key.
+ * - `openai` / `gemini` / `compatible`: Key comes from Keystore-backed encrypted storage,
+ *   is sent only to the configured HTTPS endpoint, and is never logged or hardcoded.
  */
 object ProviderClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
 
-    fun isConfigured(settings: SecureSettings): Boolean =
-        settings.hasProviderKey() && settings.providerModel.isNotBlank()
+    fun isConfigured(settings: SecureSettings): Boolean = when (settings.provider) {
+        "local" -> true
+        else -> settings.hasProviderKey() && settings.providerModel.isNotBlank()
+    }
 
-    fun chat(settings: SecureSettings, history: List<ChatMsg>, memories: List<MemoryItem>, userText: String): String {
-        if (!isConfigured(settings)) {
+    fun hasRemoteLlm(settings: SecureSettings): Boolean = when (settings.provider) {
+        "local" -> settings.providerEndpoint.isNotBlank() && settings.providerModel.isNotBlank()
+        else -> settings.hasProviderKey() && settings.providerModel.isNotBlank()
+    }
+
+    fun localOfflineReply(memories: List<MemoryItem>, reminders: List<ReminderItem>, userText: String): String {
+        val t = userText.lowercase().trim()
+        val lang = Language.detect(userText)
+
+        if (Regex("(?i)^(hi|hello|hey|namaste|bonjour|vanakkam|hola)\\b.*").matches(t)) {
+            return when (lang) {
+                "fr" -> "Bonjour ! Je suis Torn AI en mode hors ligne local. Je peux gérer vos souvenirs, rappels, minuteurs, alarmes et applications, ou vous pouvez configurer un serveur local (Ollama) ou une clé cloud dans Settings."
+                "te", "te-roman" -> "Namaskaram! Nenu Torn AI (offline local mode). Mee memories, reminders, timers, apps mariyu drafts ni manage cheyyagalanu. Full AI chat kosam Settings lo local Ollama server leda cloud key ivvandi."
+                "hi", "hi-roman" -> "Namaste! Main Torn AI hoon (offline local mode). Main aapki memories, reminders, timers aur apps manage kar sakta hoon. Full AI chat ke liye Settings mein local Ollama ya cloud key configure karein."
+                else -> "Hello! Torn AI is running in on-device offline mode (no API key required). I can search your saved memories, set reminders/timers/alarms, open apps, search the web, and prepare drafts. For full open-ended AI reasoning, add a local Ollama/llama.cpp endpoint or a cloud API key in Settings."
+            }
+        }
+        if (t.contains("help") || t.contains("what can you do") || t.contains("capabilities")) {
+            return "Offline capabilities available without any API key:\n" +
+                "- Save & search Personal Memory (\"remember that ...\", \"what did I ask you to remember?\")\n" +
+                "- Open apps & websites, YouTube search, media keys (\"Open YouTube and play a song\")\n" +
+                "- Reminders, timers, alarms, calendar events, contacts search\n" +
+                "- SMS/Email drafts (prepared only, never auto-sent)\n" +
+                "For open-ended AI chat, configure a local LLM URL (e.g. Ollama) or OpenAI/Gemini in Settings."
+        }
+        if (memories.isNotEmpty() && Regex("(?i)(what|who|where|when|which|my|favorite|prefer|like|name|note)").containsMatchIn(t)) {
+            val memAnswer = MemorySearch.answer(memories, userText)
+            if (memAnswer.startsWith("From your saved memory:")) return memAnswer
+        }
+        if (reminders.isNotEmpty() && (t.contains("reminder") || t.contains("schedule") || t.contains("todo"))) {
+            val active = reminders.filter { !it.done }
+            return if (active.isEmpty()) "You have no active reminders."
+            else "Active reminders:\n" + active.take(5).joinToString("\n") { "- ${it.text}" }
+        }
+        return "Running in on-device offline mode (no local LLM server or cloud API key configured). " +
+            "I can still search your saved memories, set reminders/timers/alarms, open apps, search the web, and prepare drafts. " +
+            "To answer open-ended questions with an LLM, configure a local server (e.g. Ollama on http://127.0.0.1:11434/v1/chat/completions) or an OpenAI/Gemini API key in Settings."
+    }
+
+    fun testConnection(settings: SecureSettings): String {
+        if (settings.provider == "local" && settings.providerEndpoint.isBlank()) {
+            return "On-device offline mode is active (no API key required). Add a local LLM endpoint (e.g. Ollama) + model to test a local model server."
+        }
+        if (settings.provider == "local" && settings.providerModel.isBlank()) {
+            throw IllegalStateException("Enter a local model name (e.g. llama3.2) to test your local LLM endpoint.")
+        }
+        if (settings.provider != "local" && (!settings.hasProviderKey() || settings.providerModel.isBlank())) {
+            throw IllegalStateException("Enter both a model name and API key before testing ${settings.provider}.")
+        }
+        val reply = when (settings.provider) {
+            "gemini" -> gemini(settings, "Reply with OK only.", emptyList(), "OK")
+            else -> openAiCompatible(settings, "Reply with OK only.", emptyList(), "OK")
+        }
+        return "Connection verified (${settings.provider} / ${settings.providerModel}): ${reply.take(80)}"
+    }
+
+    fun chat(
+        settings: SecureSettings,
+        history: List<ChatMsg>,
+        memories: List<MemoryItem>,
+        userText: String,
+        reminders: List<ReminderItem> = emptyList()
+    ): String {
+        if (settings.provider == "local" && settings.providerEndpoint.isBlank()) {
+            return localOfflineReply(memories, reminders, userText)
+        }
+        if (settings.provider == "local" && settings.providerModel.isBlank()) {
+            throw IllegalStateException("Local endpoint is set, but model name is blank. Enter a model (e.g. llama3.2) in Settings.")
+        }
+        if (settings.provider != "local" && !isConfigured(settings)) {
             throw IllegalStateException(
-                "AI provider not configured yet. Add your provider, model and API key in Settings " +
-                "(the key stays in Android Keystore-backed encrypted storage). Local actions — reminders, " +
-                "timers, memory, opening apps/sites, drafts — work without it."
+                "Cloud provider '${settings.provider}' needs a model and API key in Settings " +
+                "(or switch provider to 'local' for zero-key on-device/local-server mode)."
             )
         }
         val lang = Language.detect(userText)
@@ -351,8 +498,9 @@ object ProviderClient {
 
     private fun openAiCompatible(settings: SecureSettings, system: String, history: List<ChatMsg>, userText: String): String {
         val endpoint = settings.providerEndpoint.ifBlank { "https://api.openai.com/v1/chat/completions" }
-        require(endpoint.startsWith("https://") || endpoint.contains("localhost") || endpoint.contains("192.168.")) {
-            "Provider endpoint must be HTTPS."
+        val isLoopback = endpoint.startsWith("http://127.0.0.1") || endpoint.startsWith("http://localhost")
+        require(endpoint.startsWith("https://") || (settings.provider == "local" && isLoopback)) {
+            "Remote provider endpoints must use HTTPS (only local loopback http://127.0.0.1 or http://localhost is permitted)."
         }
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         history.takeLast(20).forEach {
@@ -360,10 +508,11 @@ object ProviderClient {
         }
         messages.put(JSONObject().put("role", "user").put("content", userText))
         val body = JSONObject().put("model", settings.providerModel).put("messages", messages).toString()
-        val request = Request.Builder().url(endpoint)
-            .header("Authorization", "Bearer " + settings.providerKey())
-            .post(body.toRequestBody("application/json".toMediaType())).build()
-        http.newCall(request).execute().use { resp ->
+        val reqBuilder = Request.Builder().url(endpoint)
+            .post(body.toRequestBody("application/json".toMediaType()))
+        val key = settings.providerKey()
+        if (key.isNotBlank()) reqBuilder.header("Authorization", "Bearer $key")
+        http.newCall(reqBuilder.build()).execute().use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) throw IllegalStateException("Provider error HTTP ${resp.code}. Check model/endpoint/key in Settings.")
             val json = JSONObject(text)
@@ -375,6 +524,7 @@ object ProviderClient {
         val endpoint = settings.providerEndpoint.ifBlank {
             "https://generativelanguage.googleapis.com/v1beta/models/${settings.providerModel}:generateContent"
         }
+        require(endpoint.startsWith("https://")) { "Gemini endpoint must use HTTPS." }
         val contents = JSONArray()
         history.takeLast(20).forEach {
             contents.put(JSONObject().put("role", if (it.role == "user") "user" else "model")

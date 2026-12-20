@@ -145,7 +145,7 @@ class AppState(val activity: FragmentActivity) {
             scope.launch {
                 val reply = withContext(Dispatchers.IO) {
                     runCatching {
-                        ProviderClient.chat(settings, store.messages(), store.memories(), text)
+                        ProviderClient.chat(settings, store.messages(), store.memories(), text, store.reminders())
                     }.getOrElse { it.message ?: "Something went wrong." }
                 }
                 store.addMessage("assistant", reply)

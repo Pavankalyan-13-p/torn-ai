@@ -65,4 +65,51 @@ class PlannerTest {
     @Test fun notificationsIntentParsed() {
         assertEquals("NOTIFICATIONS", Planner.parse("summarize my important notifications")[0].action)
     }
+
+    @Test fun openYouTubeAndPlaySongSplitsIntoTwoActions() {
+        val actions = Planner.parse("Open YouTube and play a song")
+        assertEquals(2, actions.size)
+        assertEquals("OPEN", actions[0].action)
+        assertEquals("YouTube", actions[0].payload)
+        assertEquals("MEDIA", actions[1].action)
+        assertEquals("play", actions[1].payload)
+    }
+
+    @Test fun playOnYouTubeParsesYouTubeSearch() {
+        val actions = Planner.parse("play lo-fi beats on YouTube")
+        assertEquals(1, actions.size)
+        assertEquals("YOUTUBE_SEARCH", actions[0].action)
+        assertEquals("lo-fi beats", actions[0].payload)
+    }
+
+    @Test fun memoryQuestionParsesAndAnswersFromSavedMemories() {
+        val actions = Planner.parse("what did I ask you to remember about coffee?")
+        assertEquals(1, actions.size)
+        assertEquals("MEMORY_QUERY", actions[0].action)
+
+        val mems = listOf(
+            MemoryItem(1L, "Personal", "My favorite coffee is black americano", 1000L),
+            MemoryItem(2L, "Personal", "Meeting at 4 PM", 2000L)
+        )
+        val hit = MemorySearch.answer(mems, "what is my favorite coffee?")
+        assertTrue(hit.contains("black americano"))
+
+        val miss = MemorySearch.answer(mems, "what is my passport number?")
+        assertTrue(miss.contains("couldn't find"))
+
+        val empty = MemorySearch.answer(emptyList(), "anything")
+        assertTrue(empty.contains("empty"))
+    }
+
+    @Test fun localOfflineReplyWorksWithoutApiKey() {
+        val mems = listOf(MemoryItem(1L, "Personal", "My favorite color is cyan", 1000L))
+        val greeting = ProviderClient.localOfflineReply(mems, emptyList(), "Hello")
+        assertTrue(greeting.contains("offline mode"))
+
+        val memReply = ProviderClient.localOfflineReply(mems, emptyList(), "What is my favorite color?")
+        assertTrue(memReply.contains("cyan"))
+
+        val openEnded = ProviderClient.localOfflineReply(mems, emptyList(), "Explain general relativity")
+        assertTrue(openEnded.contains("offline mode"))
+    }
 }
