@@ -31,9 +31,11 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
       - uses: gradle/actions/setup-gradle@v4
       - name: Run JVM unit tests
-        run: ./gradlew test --no-daemon
+        run: chmod +x gradlew && ./gradlew test --no-daemon
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
       - name: Upload Debug APK
