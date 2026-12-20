@@ -104,7 +104,7 @@ class PlannerTest {
     @Test fun localOfflineReplyWorksWithoutApiKey() {
         val mems = listOf(MemoryItem(1L, "Personal", "My favorite color is cyan", 1000L))
         val greeting = ProviderClient.localOfflineReply(mems, emptyList(), "Hello")
-        assertTrue(greeting.contains("offline mode"))
+        assertTrue(greeting.contains("Torn AI") && greeting.contains("PavanKalyan"))
 
         val memReply = ProviderClient.localOfflineReply(mems, emptyList(), "What is my favorite color?")
         assertTrue(memReply.contains("cyan"))
@@ -114,7 +114,7 @@ class PlannerTest {
     }
 
     @Test fun calculatorEvaluatesMathAccuratelyOffline() {
-        assertEquals("125*24 = 3000", Calculator.tryExtractAndEval("125 × 24"))
+        assertEquals("125 * 24 = 3000", Calculator.tryExtractAndEval("125 × 24"))
         assertEquals("50", Calculator.tryExtractAndEval("25% of 200"))
         assertEquals("(45 + 15) / 3 = 20", Calculator.tryExtractAndEval("what is (45 + 15) / 3?"))
         assertEquals(null, Calculator.tryExtractAndEval("10 / 0"))
