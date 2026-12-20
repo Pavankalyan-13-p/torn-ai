@@ -1,0 +1,46 @@
+# Gradle & Android
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Signing keys & secrets (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pem
+key.properties
+.env
+.env.*
+!.env.example
+
+# IDEs
+*.iml
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Windows Companion runtime & secrets
+windows-companion/config.json
+windows-companion/audit.log
+windows-companion/inbox/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db

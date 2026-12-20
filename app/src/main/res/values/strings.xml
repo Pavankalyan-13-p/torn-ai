@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Torn AI</string>
+    <string name="accessibility_description">Lets Torn AI, only when you ask and confirm, read visible screen text to explain it and tap an element you named. It never runs secretly: Torn AI shows an indicator while this is on, password fields and secure windows are not read, and Emergency Stop halts it immediately. You can turn this off here at any time.</string>
+</resources>

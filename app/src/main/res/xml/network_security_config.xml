@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AI provider traffic must be HTTPS. Cleartext is allowed ONLY to private LAN
+     addresses so the user can reach their own Windows Torn AI companion on their home
+     network; that channel is authenticated with HMAC challenge-response and is
+     documented in PROTOCOL.md. Use a TLS reverse proxy / VPN for anything beyond
+     a trusted LAN. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">192.168.0.0</domain>
+        <domain includeSubdomains="true">10.0.0.0</domain>
+        <domain includeSubdomains="true">172.16.0.0</domain>
+        <domain includeSubdomains="true">localhost</domain>
+    </domain-config>
+</network-security-config>
