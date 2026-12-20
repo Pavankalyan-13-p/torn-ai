@@ -353,6 +353,7 @@ fun DevicesScreen(state: AppState) {
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("8765") }
     var code by remember { mutableStateOf("") }
+    var certFp by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var confirmHigh by remember { mutableStateOf<Pair<String, JSONObject>?>(null) }
     val devices = remember(state.tick) { state.store.devices() }
@@ -371,8 +372,8 @@ fun DevicesScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("Connected Devices", fontSize = 20.sp, color = Cyan)
         Text(
-            "Windows Torn AI companion: run it on your PC (see windows-companion/README), it shows a pairing code. " +
-                "“Connected” is only claimed after a verified HMAC handshake. Commands are allowlisted; HIGH ones need your confirmation here. No arbitrary shell, ever.",
+            "Windows Torn AI companion: run it on your PC (see windows-companion/README), it prints a pairing code and TLS SHA-256 fingerprint. " +
+                "Connects over encrypted wss:// and claims “Connected” only after a verified HMAC handshake. Commands are allowlisted; HIGH ones need confirmation here.",
             fontSize = 12.sp
         )
         SectionCard("Pair Windows Torn AI") {
@@ -383,11 +384,16 @@ fun DevicesScreen(state: AppState) {
                 Spacer(Modifier.width(8.dp))
                 OutlinedTextField(code, { code = it.uppercase() }, label = { Text("Pairing code from PC") }, singleLine = true, modifier = Modifier.weight(1f))
             }
+            OutlinedTextField(
+                certFp, { certFp = it },
+                label = { Text("TLS SHA-256 fingerprint (blank = system CA)") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
             Spacer(Modifier.height(8.dp))
             Button(enabled = !busy && host.isNotBlank() && code.isNotBlank(), onClick = {
                 run("Pairing") {
-                    state.windows.pair(name.ifBlank { "Windows Torn AI" }, host.trim(), port.toIntOrNull() ?: 8765, code)
-                    "Paired. Now tap Connect — connected status requires the verified handshake."
+                    state.windows.pair(name.ifBlank { "Windows Torn AI" }, host.trim(), port.toIntOrNull() ?: 8765, code, certFp)
+                    "Paired over wss://. Now tap Connect — connected status requires the verified handshake."
                 }
             }) { Text(if (busy) "Working…" else "Pair") }
         }
@@ -405,6 +411,7 @@ fun DevicesScreen(state: AppState) {
                     }
                     TextButton(onClick = {
                         state.settings.clearDeviceSecret(d.deviceId)
+                        state.settings.clearDeviceCertFingerprint(d.deviceId)
                         state.store.deleteDevice(d.id)
                         state.notice = "Device revoked on this phone. Also revoke it in the Windows companion config."
                         state.refresh()

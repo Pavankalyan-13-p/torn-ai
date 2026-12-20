@@ -9,24 +9,21 @@ Secure bridge between **Torn AI Mobile** (Android) and your Windows PC.
 2. Copy `config.example.json` to `config.json`. To let your phone reach the PC
    on your home Wi-Fi, set `"host": "0.0.0.0"` — read the security notice below first.
    Add apps you allow Torn AI to open under `allowed_apps` (`name` → `exe`).
-3. Start the companion:
+3. Start the companion over encrypted `wss://` (use `--gen-cert` on first run to generate a self-signed TLS certificate and private key):
    ```bash
-   python torn_windows.py
+   python torn_windows.py --gen-cert
    ```
-   It prints a 6-character **pairing code** (valid for 10 minutes, single use).
+   It prints a **TLS SHA-256 Fingerprint** and a 6-character **pairing code** (valid for 10 minutes, single use).
    Press `Enter` in that window at any time to generate a fresh code.
 4. In **Torn AI Mobile → Connected Devices**, enter the PC's IP address
-   (run `ipconfig` on the PC), port `8765`, and the pairing code → **Pair**,
+   (run `ipconfig` on the PC), port `8765`, the pairing code, and the printed **TLS SHA-256 Fingerprint** (leave fingerprint blank only if using a publicly trusted CA certificate) → **Pair**,
    then **Connect (verified)**.
 5. Windows Firewall will prompt on first run — allow it on **Private** networks only.
 
 ## Security Notice
 
-- The channel is authenticated (pairing code + HMAC-SHA256 challenge-response)
-  but **not encrypted**. Binding to `0.0.0.0` exposes the port to your LAN.
-  Only do this on a trusted home network. For untrusted networks, use a VPN
-  (e.g., Tailscale or WireGuard) and keep the default `127.0.0.1` bind reachable
-  through it, or place a TLS reverse proxy (`wss://`) in front.
+- The channel is **encrypted** (`wss://`, TLS 1.2+) with strict certificate validation (system CA + hostname check, or exact SHA-256 leaf certificate fingerprint pinning stored in Android Keystore) and **authenticated** (pairing code + HMAC-SHA256 challenge-response).
+- Never commit `cert.pem`, `key.pem`, or `config.json` (all excluded in `.gitignore`).
 - Commands are strictly allowlisted (`status`, `open_url` `https://`-only, `media`,
   `sync_memory`, `revoke_self`, plus HIGH-risk `open_app`/`file_receive` which
   require explicit on-phone confirmation). There is **no arbitrary shell access**, ever.

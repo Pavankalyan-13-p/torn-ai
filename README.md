@@ -38,7 +38,7 @@ flowchart LR
     Executor --> OptIn
     Keystore -->|"API Key"| LLM
     Keystore -->|"HMAC Secret"| WS
-    Executor <-->|"ws://host:8765/torn"| WS
+    Executor <-->|"wss://host:8765/torn (TLS + HMAC)"| WS
     WS --> Allow
     Allow --> Inbox
 ```
@@ -84,12 +84,12 @@ We document only what is implemented and verified:
 
 | Component | Status | Notes |
 |---|---|---|
-| Windows Companion Protocol (`tests/test_protocol.py`) | **Tested (18/18 passing)** | Verified pairing, HMAC auth, allowlist, HIGH confirmation, file limits, revocation, and audit logging over real localhost WebSockets. |
-| Android JVM Unit Tests (`PlannerTest.kt`) | **Implemented (10 tests)** | Covers multi-action splitting, HIGH-risk classification, timer/alarm parsing, Romanized Telugu & French detection, credential refusal, and PIN hashing. *(Requires Android SDK to execute locally or via GitHub Actions CI.)* |
+| Windows Companion Protocol (`tests/test_protocol.py`) | **Tested (20/20 passing)** | Verified `wss://` TLS 1.2+ encryption, untrusted cert & plain `ws://` rejection, pairing, HMAC auth, allowlist, HIGH confirmation, file limits, revocation, and audit logging. |
+| Android JVM Unit Tests (`PlannerTest.kt`) | **Tested in CI (10 tests)** | Covers multi-action splitting, HIGH-risk classification, timer/alarm parsing, Romanized Telugu & French detection, credential refusal, and PIN hashing. |
 | Android On-Device Features | **Implemented, awaiting physical device QA** | Voice recognition/TTS, Accessibility snapshot/tap, Notification Listener summaries, BiometricPrompt, and exact alarms use official Android APIs and require physical handset verification. |
 | Windows Media & App Launch | **Platform-guarded** | Enforced by allowlist/confirmation; Windows API key/app dispatch requires a live Windows desktop session to verify end-to-end. |
 | Background Wake Word | **Not supported** | In-app microphone tap only (with optional in-app `"Hey Torn"` prefix stripping). |
-| Windows Transport Encryption | **Authenticated, not encrypted** | Uses HMAC-SHA256 over `ws://`. Bind only to `127.0.0.1` or a trusted home LAN, or tunnel over VPN / `wss://` reverse proxy. |
+| Windows Transport Security | **Encrypted (`wss://`) + HMAC-SHA256** | Uses TLS 1.2+ with system CA validation or Keystore-pinned SHA-256 certificate fingerprint. |
 
 ---
 

@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import struct
 import sys
 import tempfile
@@ -30,10 +31,11 @@ def check(name, condition, detail=""):
 
 
 class WSClient:
-    """Minimal masked-frame WebSocket client (stdlib only)."""
+    """Minimal masked-frame WebSocket client over TLS (stdlib only)."""
 
-    def __init__(self, host, port):
-        self.sock = socket.create_connection((host, port), timeout=10)
+    def __init__(self, host, port, ssl_context):
+        raw = socket.create_connection((host, port), timeout=10)
+        self.sock = ssl_context.wrap_socket(raw, server_hostname=host)
         key = base64.b64encode(secrets.token_bytes(16)).decode()
         self.sock.sendall((
             f"GET /torn HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
@@ -90,6 +92,12 @@ def auth(client, device_id, secret):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="torn-ai-test-")
+    cert_path = os.path.join(tmp, "cert.pem")
+    key_path = os.path.join(tmp, "key.pem")
+    jw.generate_self_signed_cert(cert_path, key_path, "127.0.0.1")
+    server_ssl = jw.create_tls_context(cert_path, key_path)
+    client_ssl = ssl.create_default_context(cafile=cert_path)
+
     config = {"host": "127.0.0.1", "port": 0, "inbox_dir": os.path.join(tmp, "inbox"),
               "audit_log": os.path.join(tmp, "audit.log"), "devices": {}}
     config_path = os.path.join(tmp, "config.json")
@@ -104,24 +112,52 @@ def main():
     def accept_loop():
         while True:
             try:
-                client, addr = server.accept()
+                raw_client, addr = server.accept()
             except OSError:
                 return
-            threading.Thread(target=jw.handle_client, args=(client, addr, companion), daemon=True).start()
+            def handle(rc=raw_client, a=addr):
+                try:
+                    tls_client = server_ssl.wrap_socket(rc, server_side=True)
+                except (ssl.SSLError, OSError):
+                    rc.close()
+                    return
+                jw.handle_client(tls_client, a, companion)
+            threading.Thread(target=handle, daemon=True).start()
 
     threading.Thread(target=accept_loop, daemon=True).start()
     time.sleep(0.2)
 
+    # 0a. Untrusted TLS client (without pinned/CA cert) is rejected
+    untrusted_ssl = ssl.create_default_context()
+    rejected_untrusted = False
+    try:
+        WSClient("127.0.0.1", port, untrusted_ssl).close()
+    except ssl.SSLError:
+        rejected_untrusted = True
+    check("untrusted TLS certificate rejected", rejected_untrusted)
+
+    # 0b. Plain unencrypted ws:// connection is rejected
+    rejected_plain = False
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s.sendall(b"GET /torn HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        resp = s.recv(1024)
+        s.close()
+        rejected_plain = (not resp.startswith(b"HTTP/1.1 101"))
+    except (OSError, ssl.SSLError):
+        rejected_plain = True
+    check("plain unencrypted ws:// connection rejected", rejected_plain)
+
     # 1. Wrong pairing code rejected
     code = companion.new_pair_code()
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     c.send({"type": "pair", "code": "WRONG1", "device_name": "TestPhone"})
     msg = c.recv()
     check("wrong pairing code rejected", msg["type"] == "pair_rejected", str(msg))
     c.close()
 
     # 2. Correct pairing succeeds and issues device_id + secret
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     c.send({"type": "pair", "code": code, "device_name": "TestPhone"})
     msg = c.recv()
     check("pairing with correct code succeeds", msg["type"] == "pair_ok" and msg.get("device_id") and msg.get("secret"))
@@ -129,27 +165,27 @@ def main():
     c.close()
 
     # 3. Pairing code is single-use
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     c.send({"type": "pair", "code": code, "device_name": "Attacker"})
     msg = c.recv()
     check("pairing code is single-use", msg["type"] == "pair_rejected")
     c.close()
 
     # 4. Command before auth rejected
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     c.send({"type": "command", "id": "1", "name": "status", "args": {}, "confirmed": False})
     msg = c.recv()
     check("command before auth rejected", msg["type"] == "result" and not msg["ok"])
     c.close()
 
     # 5. Auth with wrong secret rejected
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     msg = auth(c, device_id, "deadbeef" * 8)
     check("auth with wrong secret rejected", msg["type"] == "auth_rejected", str(msg))
     c.close()
 
     # 6. Auth with correct secret succeeds (only then 'connected')
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     msg = auth(c, device_id, secret)
     check("HMAC auth succeeds", msg["type"] == "auth_ok", str(msg))
 
@@ -208,7 +244,7 @@ def main():
 
     # 16. Revoked device cannot auth
     check("revoke returns True", companion.revoke(device_id))
-    c = WSClient("127.0.0.1", port)
+    c = WSClient("127.0.0.1", port, client_ssl)
     msg = auth(c, device_id, secret)
     check("revoked device rejected at auth", msg["type"] == "auth_rejected" and "revoked" in msg["detail"])
     c.close()

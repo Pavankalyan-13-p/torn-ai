@@ -22,6 +22,7 @@ import json
 import os
 import secrets
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -384,19 +385,77 @@ def load_config(path):
     return {}
 
 
-def serve(host, port, companion):
+def cert_sha256_fingerprint(cert_path):
+    with open(cert_path, "r", encoding="utf-8") as f:
+        pem = f.read()
+    der = ssl.PEM_cert_to_DER_cert(pem)
+    digest = hashlib.sha256(der).hexdigest().upper()
+    return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+
+
+def create_tls_context(cert_path, key_path):
+    if not os.path.exists(cert_path) or not os.path.exists(key_path):
+        raise FileNotFoundError(
+            f"TLS certificate/key not found ({cert_path}, {key_path}). "
+            "Run with --gen-cert to generate a self-signed TLS certificate, or provide valid PEM files."
+        )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    return ctx
+
+
+def generate_self_signed_cert(cert_path, key_path, host="127.0.0.1"):
+    import tempfile
+    san_entries = ["DNS:localhost", "IP:127.0.0.1"]
+    if host not in ("127.0.0.1", "localhost", "0.0.0.0"):
+        san_entries.append(f"IP:{host}" if all(c.isdigit() or c == "." for c in host) else f"DNS:{host}")
+    san = ",".join(san_entries)
+    cnf_text = (
+        "[req]\n"
+        "distinguished_name = req_dn\n"
+        "x509_extensions = v3_ext\n"
+        "prompt = no\n\n"
+        "[req_dn]\n"
+        "CN = TornAI-Windows-Companion\n\n"
+        "[v3_ext]\n"
+        "keyUsage = digitalSignature, keyEncipherment\n"
+        "extendedKeyUsage = serverAuth\n"
+        f"subjectAltName = {san}\n"
+    )
+    fd, cnf_path = tempfile.mkstemp(suffix=".cnf")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(cnf_text)
+        cmd = [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+            "-days", "365", "-config", cnf_path,
+            "-keyout", key_path, "-out", cert_path,
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        try:
+            os.remove(cnf_path)
+        except OSError:
+            pass
+
+
+def serve(host, port, companion, ssl_context, cert_path):
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((host, port))
     server.listen(8)
-    companion.audit.log("server.start", f"{host}:{port}")
-    print(f"Torn AI Windows Companion listening on ws://{host}:{port}/torn")
+    fp = cert_sha256_fingerprint(cert_path)
+    companion.audit.log("server.start", f"wss://{host}:{port}/torn")
+    print(f"Torn AI Windows Companion listening on wss://{host}:{port}/torn (TLS 1.2+)")
+    print(f"  TLS SHA-256 Fingerprint: {fp}")
     if host not in ("127.0.0.1", "localhost"):
-        print("WARNING: bound beyond localhost. The channel is authenticated (HMAC) but NOT encrypted.")
-        print("Only use on a trusted home network, or put it behind a VPN/TLS proxy.")
+        print("NOTE: bound beyond localhost over encrypted wss:// with HMAC auth.")
+        print("Ensure your firewall allows Private networks only and verify the TLS fingerprint on your phone.")
     code = companion.new_pair_code()
     print(f"\n  Pairing code (valid {PAIR_CODE_TTL // 60} minutes, single use):  {code}\n")
-    print("Enter this code in Torn AI Mobile > Connected Devices. Press Enter for a new code, Ctrl+C to stop.")
+    print("Enter this code + TLS SHA-256 fingerprint in Torn AI Mobile > Connected Devices.")
+    print("Press Enter for a new code, Ctrl+C to stop.")
     def code_loop():
         try:
             while True:
@@ -405,10 +464,21 @@ def serve(host, port, companion):
         except (EOFError, KeyboardInterrupt):
             pass
     threading.Thread(target=code_loop, daemon=True).start()
+    def handle_tls(raw_client, addr):
+        try:
+            tls_client = ssl_context.wrap_socket(raw_client, server_side=True)
+        except (ssl.SSLError, OSError) as e:
+            companion.audit.log("tls.rejected", f"{addr}: {e}")
+            try:
+                raw_client.close()
+            except OSError:
+                pass
+            return
+        handle_client(tls_client, addr, companion)
     try:
         while True:
             client, addr = server.accept()
-            threading.Thread(target=handle_client, args=(client, addr, companion), daemon=True).start()
+            threading.Thread(target=handle_tls, args=(client, addr), daemon=True).start()
     except KeyboardInterrupt:
         print("\nStopping.")
     finally:
@@ -416,10 +486,14 @@ def serve(host, port, companion):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Torn AI Windows Companion")
-    parser.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"))
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    parser = argparse.ArgumentParser(description="Torn AI Windows Companion (wss://)")
+    parser.add_argument("--config", default=os.path.join(base_dir, "config.json"))
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--cert", default=None, help="path to TLS certificate PEM file")
+    parser.add_argument("--key", default=None, help="path to TLS private key PEM file")
+    parser.add_argument("--gen-cert", action="store_true", help="generate a self-signed TLS cert/key if missing")
     parser.add_argument("--revoke", metavar="DEVICE_ID", help="revoke a paired device and exit")
     parser.add_argument("--list-devices", action="store_true")
     args = parser.parse_args()
@@ -435,7 +509,17 @@ def main():
         return
     host = args.host or config.get("host", "127.0.0.1")
     port = args.port or int(config.get("port", 8765))
-    serve(host, port, companion)
+    cert_path = args.cert or config.get("tls_cert", os.path.join(base_dir, "cert.pem"))
+    key_path = args.key or config.get("tls_key", os.path.join(base_dir, "key.pem"))
+    if not os.path.isabs(cert_path):
+        cert_path = os.path.join(base_dir, cert_path)
+    if not os.path.isabs(key_path):
+        key_path = os.path.join(base_dir, key_path)
+    if args.gen_cert and (not os.path.exists(cert_path) or not os.path.exists(key_path)):
+        print(f"Generating self-signed TLS certificate at {cert_path} ...")
+        generate_self_signed_cert(cert_path, key_path, host)
+    ssl_context = create_tls_context(cert_path, key_path)
+    serve(host, port, companion, ssl_context, cert_path)
 
 
 if __name__ == "__main__":

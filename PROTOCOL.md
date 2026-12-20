@@ -1,9 +1,10 @@
 # Torn AI Mobile ↔ Windows Companion Protocol
 
-Version 1. Transport: WebSocket (`ws://<pc-host>:8765/torn`) with JSON text
-frames. The channel is **authenticated** (pairing code + HMAC challenge-response)
-but **not encrypted**. Use it only on a trusted home LAN, or behind a VPN / TLS
-reverse proxy (`wss://`). Never expose the port to the internet.
+Version 1. Transport: Encrypted WebSocket over TLS (`wss://<pc-host>:8765/torn`,
+TLS 1.2+) with JSON text frames. The channel is both **encrypted** (TLS with
+system CA + hostname verification or strict SHA-256 certificate fingerprint
+pinning) and **authenticated** (pairing code + HMAC-SHA256 challenge-response).
+Never expose the port to the public internet without a firewall or VPN.
 
 ## 1. Pairing (once per phone)
 

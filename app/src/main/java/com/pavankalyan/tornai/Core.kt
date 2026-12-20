@@ -310,4 +310,9 @@ class SecureSettings(context: Context) {
         secure.edit().putString("deviceSecret:$deviceId", secret).apply()
     fun deviceSecret(deviceId: String): String = secure.getString("deviceSecret:$deviceId", "") ?: ""
     fun clearDeviceSecret(deviceId: String) = secure.edit().remove("deviceSecret:$deviceId").apply()
+
+    fun setDeviceCertFingerprint(deviceId: String, fingerprint: String) =
+        secure.edit().putString("deviceCertFp:$deviceId", fingerprint).apply()
+    fun deviceCertFingerprint(deviceId: String): String = secure.getString("deviceCertFp:$deviceId", "") ?: ""
+    fun clearDeviceCertFingerprint(deviceId: String) = secure.edit().remove("deviceCertFp:$deviceId").apply()
 }
